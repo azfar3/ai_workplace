@@ -1,0 +1,7 @@
+.hrperf { padding: 12px 4px; }
+.hrperf-filters { display:flex; align-items:flex-end; gap:12px; flex-wrap:wrap; margin-bottom:20px; }
+.hrperf-filters label { min-width:150px; font-weight:500; }
+.hrperf-summary { display:grid; grid-template-columns:repeat(auto-fit,minmax(145px,1fr)); gap:12px; margin-bottom:24px; }
+.hrperf-card { background:var(--card-bg,#fff); border:1px solid var(--border-color,#d1d8dd); border-radius:8px; padding:16px; color:var(--text-muted,#687178); }
+.hrperf-card strong { display:block; color:var(--heading-color,#1f272e); font-size:24px; margin-top:5px; }
+.hrperf-content h4 { margin:22px 0 12px; }

@@ -40,6 +40,25 @@ def setup_hr_live_chat():
     _ensure_workspace_link()
 
 
+def setup_hr_chat_performance_page():
+    """Create the manager-only performance page without requiring a migration."""
+    page_name = "hr-chat-performance"
+    if not frappe.db.exists("Page", page_name):
+        page = frappe.new_doc("Page")
+        page.page_name = page_name
+        page.title = "HR Chat Performance"
+        page.module = "Ai Workplace"
+        page.append("roles", {"role": "HR Manager"})
+        page.append("roles", {"role": "System Manager"})
+        page.insert(ignore_permissions=True)
+    if frappe.db.exists("Workspace", WORKSPACE_NAME):
+        ws = frappe.get_doc("Workspace", WORKSPACE_NAME)
+        if not any(link.link_type == "Page" and link.link_to == page_name for link in (ws.links or [])):
+            ws.append("links", {"type": "Link", "label": "HR Chat Performance", "link_type": "Page", "link_to": page_name, "onboard": 0, "hidden": 0, "is_query_report": 0})
+            ws.save(ignore_permissions=True)
+    frappe.db.commit()
+
+
 def _ensure_default_menu_items():
     if not frappe.db or not frappe.db.exists("DocType", "WhatsApp Menu Item"):
         return
