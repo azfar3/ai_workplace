@@ -76,6 +76,8 @@ def get_performance(from_date=None, to_date=None, group_by="day", user=None):
     now = get_datetime(now_datetime())
     delayed = 0
     waiting = []
+    late_replies = []
+    unreplied = []
     for s in sessions:
         opened = get_datetime(s.opened_at)
         period = opened.strftime("%Y-%m-%d" if group_by == "day" else "%Y-%m" if group_by == "month" else "%Y")
@@ -95,6 +97,15 @@ def get_performance(from_date=None, to_date=None, group_by="day", user=None):
                 item["resolution_seconds"].append(elapsed_resolution)
                 person["resolution_seconds"].append(elapsed_resolution)
         first = events[s.name]
+        first_in = first["first_in"]
+        first_out = first["first_out"]
+        if first_in and first_out and first_out >= first_in:
+            reply_minutes = round((first_out - first_in).total_seconds() / 60, 1)
+            if reply_minutes >= 30:
+                late_replies.append({"session": s.name, "user": user_names.get(assignee, assignee), "period": period, "status": s.status, "first_message_at": str(first_in), "first_reply_at": str(first_out), "reply_minutes": reply_minutes})
+        elif first_in and not s.last_hr_reply_at:
+            end_at = get_datetime(s.closed_at) if s.closed_at else now
+            unreplied.append({"session": s.name, "user": user_names.get(assignee, assignee), "period": period, "status": s.status, "first_message_at": str(first_in), "age_minutes": max(0, round((end_at - first_in).total_seconds() / 60, 1))})
         if first["first_in"] and first["first_out"] and first["first_out"] >= first["first_in"]:
             item["replied"] += 1
             person["replied"] += 1
@@ -140,9 +151,11 @@ def get_performance(from_date=None, to_date=None, group_by="day", user=None):
         users.append({"user": b["user"], "chats": b["chats"], "replied": b["replied"], "reply_rate": round(100 * b["replied"] / b["chats"]) if b["chats"] else 0, "avg_first_reply_minutes": avg, "median_first_reply_minutes": median, "resolved": b["resolved"], "avg_resolution_minutes": resolution_avg, "open_waiting": b["waiting"], "delayed": b["delayed"]})
     rows.sort(key=lambda x: (x["period"], x["user"]))
     waiting.sort(key=lambda x: x["wait_minutes"], reverse=True)
+    late_replies.sort(key=lambda x: x["reply_minutes"], reverse=True)
+    unreplied.sort(key=lambda x: x["age_minutes"], reverse=True)
     users.sort(key=lambda x: (-x["chats"], x["user"]))
     bands = {"Under 15 min": 0, "15–29 min": 0, "30–59 min": 0, "60+ min": 0}
     for item in waiting:
         age = item["wait_minutes"]
         bands["Under 15 min" if age < 15 else "15–29 min" if age < 30 else "30–59 min" if age < 60 else "60+ min"] += 1
-    return {"summary": {"chats": len(sessions), "replied": sum(x["replied"] for x in rows), "resolved": sum(x["resolved"] for x in rows), "delayed_open": delayed, "open_waiting": len(waiting), "open_backlog": len(live_sessions)}, "rows": rows, "trends": sorted(trends.values(), key=lambda x: x["period"]), "users": users, "waiting": waiting[:100], "wait_bands": bands, "from_date": str(start), "to_date": str(end), "group_by": group_by}
+    return {"summary": {"chats": len(sessions), "replied": sum(x["replied"] for x in rows), "resolved": sum(x["resolved"] for x in rows), "delayed_open": delayed, "open_waiting": len(waiting), "open_backlog": len(live_sessions), "late_replies": len(late_replies), "unreplied": len(unreplied)}, "rows": rows, "trends": sorted(trends.values(), key=lambda x: x["period"]), "users": users, "waiting": waiting[:100], "late_replies": late_replies[:100], "unreplied": unreplied[:100], "wait_bands": bands, "from_date": str(start), "to_date": str(end), "group_by": group_by}
