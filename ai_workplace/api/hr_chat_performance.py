@@ -9,7 +9,8 @@ from frappe.utils import add_days, get_datetime, getdate, now_datetime, today
 
 
 def _require_manager():
-    if not (frappe.has_role("HR Manager") or frappe.has_role("System Manager")):
+    roles = set(frappe.get_roles(frappe.session.user) or [])
+    if not roles.intersection({"HR Manager", "System Manager"}):
         frappe.throw("You do not have permission to view HR chat performance.", frappe.PermissionError)
 
 
