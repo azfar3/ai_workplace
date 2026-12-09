@@ -997,6 +997,8 @@ frappe.whatsapp_hr_inbox = {
 	_audio_unlocked: false,
 	_last_queue_sound: null,
 	_played_sound_ids: new Set(),
+	is_assigned_only: false,
+	is_main_hr: false,
 
 	make(page) {
 		this.page = page;
@@ -1217,6 +1219,7 @@ frappe.whatsapp_hr_inbox = {
 			method: "ai_workplace.api.hr_chat.get_user_access_info",
 			callback: (res) => {
 				if (res.message) {
+					this.is_main_hr = res.message.is_main_hr === true;
 					if (res.message.role_access === "Assigned HR User (View & Reply Assigned Only)") {
 						this.is_assigned_only = true;
 						this.current_filter = "mine";
@@ -1614,7 +1617,7 @@ frappe.whatsapp_hr_inbox = {
 		const status = s.status;
 		const assigned = s.assigned_to;
 		const user = frappe.session.user;
-		const is_sys_manager = Boolean(this.is_system_manager || frappe.user_roles.includes("System Manager") || user === "Administrator");
+		const can_view_all = Boolean(this.is_system_manager || this.is_main_hr || frappe.user_roles.includes("System Manager") || user === "Administrator");
 
 		if (this.current_filter === "mine") {
 			return (status === "Assigned" || status === "Active") && assigned === user;
@@ -1623,18 +1626,18 @@ frappe.whatsapp_hr_inbox = {
 			return status === "Queued" && !assigned;
 		}
 		if (this.current_filter === "closed") {
-			if (is_sys_manager) {
+			if (can_view_all) {
 				return status === "Closed";
 			}
 			return status === "Closed" && (!assigned || assigned === user);
 		}
 		if (this.current_filter === "all") {
-			if (is_sys_manager) {
+			if (can_view_all) {
 				return ["Queued", "Assigned", "Active", "Closed", "Expired"].includes(status);
 			}
 			return ["Queued", "Assigned", "Active", "Closed", "Expired"].includes(status) && (!assigned || assigned === user);
 		}
-		if (is_sys_manager) {
+		if (can_view_all) {
 			return true;
 		}
 		return (!assigned || assigned === user);

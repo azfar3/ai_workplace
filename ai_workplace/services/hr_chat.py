@@ -38,6 +38,8 @@ SESSION_PERSON_TYPES = frozenset({"Employee", "Consultant", "Guest", "Former Emp
 OPEN_STATUSES = ("Queued", "Assigned", "Active")
 INBOX_STATUSES = OPEN_STATUSES + ("Closed", "Expired")
 HR_AGENT_ROLES = ("HR Workplace Agent", "HR Manager", "System Manager")
+MAIN_HR_ACCESS = "Main HR User (View & Reply All)"
+ASSIGNED_HR_ACCESS = "Assigned HR User (View & Reply Assigned Only)"
 REALTIME_EVENT = "hr_chat_update"
 CONTACT_HR_SERVICE_KEYS = ("contact_hr", "guest_contact")
 IMAGE_EXTENSIONS = frozenset({".jpg", ".jpeg", ".png", ".gif", ".webp"})
@@ -290,7 +292,7 @@ def publish_session_update(
             else:
                 # Queued / Unassigned chat: send push to all Main HR users
                 for u in enabled_users:
-                    if get_hr_agent_role_access(u) == "Main HR User (View & Reply All)":
+                    if get_hr_agent_role_access(u) == MAIN_HR_ACCESS:
                         push_target_users.add(u)
 
         # Publish privately & send notifications
@@ -389,6 +391,23 @@ def get_session_doc(session_name: str) -> Any:
     return frappe.get_doc("HR Live Chat Session", session_name)
 
 
+def ensure_session_view_access(session: Any, user: Optional[str] = None) -> None:
+    """Enforce the same assignment scope for inbox and session action APIs."""
+    user = user or frappe.session.user
+    access_role = get_hr_agent_role_access(user)
+    if is_system_manager(user) or is_main_hr_user(user):
+        return
+    if access_role == ASSIGNED_HR_ACCESS:
+        allowed = session.assigned_to == user
+    else:
+        allowed = not session.assigned_to or session.assigned_to == user
+    if not allowed:
+        frappe.throw(
+            _("Access Restricted: You can only access chats assigned to you."),
+            frappe.PermissionError,
+        )
+
+
 def refresh_session_window(session: Any, now: Optional[Any] = None) -> None:
     now = now or _now()
     session.last_user_message_at = now
@@ -398,23 +417,42 @@ def refresh_session_window(session: Any, now: Optional[Any] = None) -> None:
 
 
 def get_hr_agent_role_access(user: Optional[str] = None) -> str:
-    """Return access role for given HR user: Main HR User or Assigned HR User."""
+    """Return the canonical access role for a configured HR chat agent."""
     user = user or frappe.session.user
     if user == "Administrator":
-        return "Main HR User (View & Reply All)"
+        return MAIN_HR_ACCESS
 
     try:
         settings = frappe.get_single("AI Workplace Settings")
         for row in settings.get("hr_chat_agents") or []:
             if row.user == user and row.is_active:
-                return (
-                    getattr(row, "agent_role", None)
-                    or "Main HR User (View & Reply All)"
-                )
+                role = (getattr(row, "agent_role", None) or "").strip()
+                if role in ("Assigned HR User", ASSIGNED_HR_ACCESS):
+                    return ASSIGNED_HR_ACCESS
+                if role in ("Main HR User", MAIN_HR_ACCESS, ""):
+                    return MAIN_HR_ACCESS
+                # Unknown configured roles must not inherit Main HR privileges.
+                return ASSIGNED_HR_ACCESS
     except Exception:
         pass
 
-    return "Main HR User (View & Reply All)"
+    return MAIN_HR_ACCESS
+
+
+def is_main_hr_user(user: Optional[str] = None) -> bool:
+    """Return whether this user has an explicit Main HR configuration."""
+    user = user or frappe.session.user
+    if user == "Administrator":
+        return True
+    try:
+        settings = frappe.get_single("AI Workplace Settings")
+        for row in settings.get("hr_chat_agents") or []:
+            if row.user == user and row.is_active:
+                role = (getattr(row, "agent_role", None) or "").strip()
+                return role in ("Main HR User", MAIN_HR_ACCESS, "")
+    except Exception:
+        pass
+    return False
 
 
 def evaluate_reply_permission(
@@ -426,7 +464,7 @@ def evaluate_reply_permission(
 
     if session.status == "Queued":
         access_role = get_hr_agent_role_access(user)
-        if access_role == "Assigned HR User (View & Reply Assigned Only)":
+        if access_role == ASSIGNED_HR_ACCESS:
             return False, _(
                 "Access Restricted: Assigned HR users can only respond to chats assigned to them."
             )
@@ -440,11 +478,11 @@ def evaluate_reply_permission(
 
     if session.assigned_to != user:
         access_role = get_hr_agent_role_access(user)
-        if access_role == "Assigned HR User (View & Reply Assigned Only)":
+        if access_role == ASSIGNED_HR_ACCESS:
             return False, _(
                 "Access Restricted: You can only view and reply to chats assigned to you."
             )
-        if not user_is_hr_manager(user):
+        if not is_main_hr_user(user) and not user_is_hr_manager(user):
             return False, _("This chat is assigned to another HR agent.")
 
     is_custom_api = False
@@ -863,6 +901,8 @@ def close_session(
     if reason == "inactivity":
         user_to_set = "System"
     session = get_session_doc(session_name)
+    if user_is_hr_agent(user_to_set):
+        ensure_session_view_access(session, user_to_set)
     session.status = "Closed"
     session.closed_at = _now()
     session.closed_by = user_to_set
@@ -908,6 +948,7 @@ def mark_session_read(session_name: str, user: Optional[str] = None) -> Any:
         )
 
     session = get_session_doc(session_name)
+    ensure_session_view_access(session, user)
     now = _now()
     session.last_hr_reply_at = now
     session.flags.ignore_links = True
@@ -927,7 +968,7 @@ def take_session(session_name: str, user: Optional[str] = None) -> Any:
         )
 
     access_role = get_hr_agent_role_access(user)
-    if access_role == "Assigned HR User (View & Reply Assigned Only)":
+    if access_role == ASSIGNED_HR_ACCESS:
         frappe.throw(
             _("Access Restricted: Assigned HR users cannot take queued chats."),
             frappe.PermissionError,
@@ -975,7 +1016,7 @@ def assign_session(
         )
 
     access_role = get_hr_agent_role_access(user)
-    if access_role == "Assigned HR User (View & Reply Assigned Only)":
+    if access_role == ASSIGNED_HR_ACCESS:
         frappe.throw(
             _("Access Restricted: Assigned HR users cannot assign or reassign chats."),
             frappe.PermissionError,
@@ -1786,9 +1827,10 @@ def get_inbox_sessions(
 
     access_role = get_hr_agent_role_access(user)
     sys_manager = is_system_manager(user)
+    main_hr = is_main_hr_user(user)
 
-    if sys_manager:
-        # System Manager sees all chats: assigned to him, not assigned, or assigned to someone else
+    if sys_manager or main_hr:
+        # Main HR and System Manager can see chats assigned to any agent.
         if status_filter == "queue":
             filters["status"] = "Queued"
             or_filters = [{"assigned_to": ["is", "not set"]}]
@@ -1804,7 +1846,7 @@ def get_inbox_sessions(
         else:
             filters["status"] = ["in", list(INBOX_STATUSES)]
             or_filters = None
-    elif access_role == "Assigned HR User (View & Reply Assigned Only)":
+    elif access_role == ASSIGNED_HR_ACCESS:
         filters["assigned_to"] = user
         if status_filter in ("queue", "mine"):
             filters["status"] = ["in", ["Assigned", "Active"]]
@@ -2010,6 +2052,8 @@ def get_inbox_tab_counts() -> dict[str, int]:
         fields=["name", "last_user_message_at", "last_hr_reply_at"],
     )
     queue_count = len(queue_sessions)
+    if access_role == ASSIGNED_HR_ACCESS:
+        queue_count = 0
 
     # Mine unread count
     mine_filters = _inbox_base_filters()
@@ -2030,9 +2074,10 @@ def get_inbox_tab_counts() -> dict[str, int]:
     # Closed count
     closed_filters = _inbox_base_filters()
     closed_filters["status"] = "Closed"
-    if sys_manager:
+    main_hr = is_main_hr_user(user)
+    if sys_manager or main_hr:
         closed_or_filters = None
-    elif access_role == "Assigned HR User (View & Reply Assigned Only)":
+    elif access_role == ASSIGNED_HR_ACCESS:
         closed_filters["assigned_to"] = user
         closed_or_filters = None
     else:
@@ -2048,9 +2093,9 @@ def get_inbox_tab_counts() -> dict[str, int]:
     # All unread count
     all_filters = _inbox_base_filters()
     all_filters["status"] = ["in", list(INBOX_STATUSES)]
-    if sys_manager:
+    if sys_manager or main_hr:
         all_or_filters = None
-    elif access_role == "Assigned HR User (View & Reply Assigned Only)":
+    elif access_role == ASSIGNED_HR_ACCESS:
         all_filters["assigned_to"] = user
         all_or_filters = None
     else:
